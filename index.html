@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>WebDesk</title>
+<!-- instalable como aplicacion (pantalla de inicio del celular): esta direccion no cambia, la de WebDesk si -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#0c0e12">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="WebDesk">
+<style>
+    html, body { height: 100%; margin: 0; background: #0c0e12; color: #dfe3ea;
+                 font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+    body { display: flex; align-items: center; justify-content: center; text-align: center;
+           padding: 24px; box-sizing: border-box; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { color: #9aa4b5; margin: 0; max-width: 420px; }
+    [hidden] { display: none !important; }
+    #x { margin-top: 20px; }
+    #x > * { display: block; margin: 0 auto 14px; }
+    #ib { font: inherit; font-weight: 600; color: #fff; background: #2f6fed; border: 0; border-radius: 8px; padding: 12px 28px; }
+    a { color: #7fb0ff; }
+    #inst { display: inline-block; margin-top: 28px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div>
+    <h1 id="h">WebDesk</h1><p id="p">Buscando la PC…</p>
+    <p id="x" hidden><button id="ib" hidden>Instalar</button><span id="steps"></span><a id="go">Abrir WebDesk ahora</a></p>
+    <a id="inst" hidden>Instalar como aplicación</a>
+</div>
+<script>
+// Direccion fija de WebDesk en GitHub Pages.
+//
+// Esta pagina no cambia nunca. WebDesk publica al lado, en url.json, su URL del
+// momento (la de trycloudflare.com) CIFRADA; la clave viaja en el enlace despues
+// del "#", que el navegador no le manda a nadie. Sin esa clave, lo que hay en el
+// repositorio publico no dice adonde esta la PC.
+//
+//   https://USUARIO.github.io/REPO/#CLAVE          instancia principal
+//   https://USUARIO.github.io/REPO/#CLAVE/8788     instancia de ese puerto
+//
+// Con "?instalar" antes del "#" la pagina se queda aca en vez de saltar a WebDesk,
+// para poder instalarla como aplicacion: saltando a los dos segundos no da tiempo,
+// y el navegador corta su chequeo ("esta app no se puede instalar") al cambiar de
+// direccion.
+(async () => {
+'use strict';
+const $ = id => document.getElementById(id);
+const INSTALL = new URLSearchParams(location.search).has('instalar');
+// abierta desde su icono, ya instalada
+const APP = matchMedia('(display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui)').matches ||
+            navigator.standalone === true;
+let installEvent = null;                // el navegador avisa que se puede instalar: lo ofrece el boton
+addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    installEvent = e;
+    if (INSTALL) $('ib').hidden = false;
+});
+const TARGET_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
+const say = (h, p) => { document.getElementById('h').textContent = h; document.getElementById('p').textContent = p; };
+const b64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+const enc = new TextEncoder();
+
+async function hmac(key, data) {
+    const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return new Uint8Array(await crypto.subtle.sign('HMAC', k, data));
+}
+
+async function unseal(key, rec) {       // igual que publish.unseal en el servidor
+    const kEnc = await hmac(key, enc.encode('enc')), kMac = await hmac(key, enc.encode('mac'));
+    const nonce = b64(rec.n), ct = b64(rec.c), tag = b64(rec.t);
+    const want = (await hmac(kMac, cat(nonce, ct))).slice(0, 16);
+    let diff = want.length ^ tag.length;
+    for (let i = 0; i < want.length; i++) diff |= want[i] ^ tag[i];
+    if (diff) throw new Error('clave incorrecta');
+    const out = new Uint8Array(ct.length);
+    for (let i = 0; i * 32 < ct.length; i++) {
+        const ks = await hmac(kEnc, cat(nonce, new Uint8Array([i >>> 24, i >>> 16 & 255, i >>> 8 & 255, i & 255])));
+        for (let j = 0; j < 32 && i * 32 + j < ct.length; j++) out[i * 32 + j] = ct[i * 32 + j] ^ ks[j];
+    }
+    return new TextDecoder().decode(out);
+}
+
+// clave y (opcional) instancia: #CLAVE o #CLAVE/8788. Se recuerda en este navegador.
+let [keyText, slot] = decodeURIComponent(location.hash.slice(1)).split('/');
+try {
+    if (keyText) localStorage.setItem('wdk', keyText); else keyText = localStorage.getItem('wdk') || '';
+} catch (e) {}
+slot = slot || '';
+// La aplicacion instalada se abre sin nada despues del "#": va a la instancia desde
+// la que se instalo.
+try {
+    if (INSTALL) localStorage.setItem('wds', slot);
+    else if (APP && !location.hash) slot = localStorage.getItem('wds') || '';
+} catch (e) {}
+// Identificador al azar de este navegador, que viaja a WebDesk despues del "#". No
+// da acceso a nada: como la URL real cambia en cada arranque, es lo unico que le
+// permite a WebDesk reconocer "este dispositivo ya entro alguna vez" (y no dejarlo
+// esperando cuando alguien esta probando contraseñas).
+let device = '';
+try {
+    device = localStorage.getItem('wdd') || '';
+    if (!/^[a-f0-9]{32}$/.test(device)) {
+        device = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem('wdd', device);
+    }
+} catch (e) { device = ''; }
+const toKey = t => { try { const k = b64(t || ''); return k.length >= 16 ? k : null; } catch (e) { return null; } };
+const key = toKey(keyText);
+// Modo "sin clave" (opcional, lo elige el dueño): WebDesk publica la clave junto a
+// los datos (campo k) y alcanza con la direccion pelada. Ahi la unica barrera es
+// la contraseña de WebDesk.
+
+if (INSTALL) {
+    say('Instalar WebDesk', 'Esta dirección no cambia nunca: instalada, queda un ícono de WebDesk en la pantalla ' +
+        'de inicio que busca la PC cada vez que lo abrís.');
+    const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    $('steps').textContent = apple ? 'En iPhone o iPad (Safari): botón Compartir → Agregar a inicio.'
+        : 'Tocá Instalar. Si el botón no aparece: menú ⋮ del navegador → Agregar a la pantalla principal → Instalar.';
+    $('ib').addEventListener('click', () => {
+        const e = installEvent;
+        installEvent = null;
+        $('ib').hidden = true;          // cada aviso del navegador sirve una vez; quedan los pasos a mano
+        if (e) e.prompt();
+    });
+    addEventListener('appinstalled', () => {
+        $('ib').hidden = true;
+        $('steps').hidden = true;
+        say('WebDesk quedó instalada', 'Abrila desde su ícono en la pantalla de inicio.');
+    });
+    $('ib').hidden = !installEvent;
+    $('go').href = './' + location.hash;
+    $('x').hidden = false;
+    return;
+}
+$('inst').href = '?instalar' + location.hash;
+$('inst').hidden = APP;
+
+async function fetchJson(url, headers) {
+    const r = await fetch(url, { cache: 'no-store', headers });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+}
+
+async function loadRecords() {
+    const tries = [];
+    // 1) la API de GitHub da el archivo al instante (Pages tarda ~1 minuto en publicar cada cambio)
+    const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i), repo = location.pathname.split('/')[1];
+    if (m && repo) {
+        tries.push(() => fetchJson(`https://api.github.com/repos/${m[1]}/${repo}/contents/url.json?t=${Date.now()}`,
+                                   { Accept: 'application/vnd.github.raw+json' }));
+    }
+    // 2) el archivo publicado junto a esta pagina
+    tries.push(() => fetchJson('url.json?t=' + Date.now()));
+    const out = [];
+    for (const t of tries) { try { out.push(await t()); } catch (e) {} }
+    return out;
+}
+
+async function reachable(target) {      // la PC responde en esa URL?
+    try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 7000);
+        await fetch(target + '/favicon.ico', { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+        clearTimeout(timer);
+        return true;
+    } catch (e) { return false; }
+}
+
+for (let attempt = 0; ; attempt++) {
+    let wrongKey = false, found = false, needKey = false;
+    for (const data of await loadRecords()) {
+        if (!data || !data.slots) continue;
+        const keys = [key, toKey(data.k)].filter(Boolean);
+        if (!keys.length) { needKey = true; continue; }
+        const rec = data.slots[slot];
+        if (!rec) continue;
+        let target = null;
+        for (const k of keys) { try { target = await unseal(k, rec); break; } catch (e) {} }
+        if (target === null) { wrongKey = true; continue; }
+        if (!TARGET_RE.test(target)) continue;
+        found = true;
+        if (await reachable(target)) {
+            say('WebDesk', 'Conectando…');
+            location.replace(target + '/' + (device ? '#d=' + device : ''));
+            return;
+        }
+    }
+    if (needKey && !found) {
+        say('Falta la clave', 'Abrí el enlace completo de WebDesk: el que termina en # seguido de la clave.');
+        return;
+    }
+    if (wrongKey && !found) {
+        say('Clave incorrecta', 'El enlace no corresponde a esta PC. Usá el enlace completo que muestra WebDesk al arrancar.');
+        return;
+    }
+    say('WebDesk no está en línea',
+        found ? 'La PC está apagada o WebDesk acaba de arrancar (la dirección tarda cerca de un minuto en actualizarse). Reintentando…'
+              : 'Todavía no se publicó ninguna dirección. Reintentando…');
+    await new Promise(r => setTimeout(r, attempt < 12 ? 5000 : 15000));
+}
+})();
+</script>
+</body>
+</html>
